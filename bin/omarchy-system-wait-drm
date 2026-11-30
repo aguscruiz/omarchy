@@ -7,6 +7,12 @@
 set -euo pipefail
 shopt -s nullglob
 
+# If omarchy-splash-hold is already holding a native DRM card from early boot,
+# the GPU driver is already initialized and ready for the compositor to adopt.
+if [[ -e /run/omarchy-splash-hold/adopt ]]; then
+  exit 0
+fi
+
 SIMPLEFB_DIR=/sys/bus/platform/drivers/simple-framebuffer
 DRI_DIR=/dev/dri
 
