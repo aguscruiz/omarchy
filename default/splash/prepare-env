@@ -1,0 +1,55 @@
+#!/bin/bash
+# Prepares the Omarchy Hyprland session environment and imports it into the
+# systemd user manager without spawning uwsm's Python runtime.
+
+set -uo pipefail
+
+if [[ ${1:-} == "--if-needed" && -e ${XDG_RUNTIME_DIR:-}/uwsm/env_prepared ]]; then
+  exit 0
+fi
+
+export XDG_CURRENT_DESKTOP=Hyprland
+export XDG_SESSION_DESKTOP=Hyprland
+export XDG_SESSION_TYPE=wayland
+export XDG_BACKEND=wayland
+export UWSM_WAIT_VARNAMES="WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE"
+export UWSM_FINALIZE_VARNAMES="WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_CMD HYPRCURSOR_THEME HYPRCURSOR_SIZE XCURSOR_SIZE XCURSOR_THEME"
+
+# Source uwsm environment files in the same precedence order as uwsm itself:
+# system data -> system config -> user config, generic before compositor-specific.
+source_uwsm_dir() {
+  local base=$1 f
+  [[ -r $base/env ]] && source "$base/env"
+  [[ -r $base/env-hyprland ]] && source "$base/env-hyprland"
+  if [[ -d $base/env.d ]]; then
+    for f in "$base/env.d"/*; do
+      [[ -f $f && -r $f ]] && source "$f"
+    done
+  fi
+}
+
+source_uwsm_dir /usr/share/uwsm
+source_uwsm_dir /etc/xdg/uwsm
+source_uwsm_dir "${XDG_CONFIG_HOME:-$HOME/.config}/uwsm"
+
+# Import all exported variables into the systemd user manager in a single call.
+# Skip internal/readonly shell vars and keep AQ_SPLASH_ADOPT explicitly synced
+# (unsetting it on a second login after the splash is gone).
+import_vars=()
+while IFS= read -r var; do
+  case $var in
+    BASH*|EUID|GROUPS|HIST*|IFS|LINENO|OLDPWD|OPTERR|OPTIND|OSTYPE|PIPESTATUS|PPID|PS[1-4]|PWD|RANDOM|SECONDS|SHELLOPTS|SHLVL|UID|_|FUNCNAME) ;;
+    *) import_vars+=("$var") ;;
+  esac
+done < <(compgen -e)
+if (( ${#import_vars[@]} > 0 )); then
+  systemctl --user import-environment "${import_vars[@]}"
+fi
+if [[ ! -v AQ_SPLASH_ADOPT ]]; then
+  systemctl --user unset-environment AQ_SPLASH_ADOPT 2>/dev/null || true
+fi
+
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+  mkdir -p "$XDG_RUNTIME_DIR/uwsm"
+  touch "$XDG_RUNTIME_DIR/uwsm/env_prepared"
+fi
