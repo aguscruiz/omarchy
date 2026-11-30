@@ -1,17 +1,30 @@
+local paths = require("default.hypr.paths")
+
+local function file_exists(path)
+  local f = io.open(path, "r")
+  if f then
+    f:close()
+    return true
+  end
+  return false
+end
+
 hl.on("hyprland.start", function()
   -- Slow app launch fix -- set systemd and D-Bus activation vars before
   -- starting session services.
   hl.exec_cmd("dbus-update-activation-environment --systemd --all")
 
   hl.exec_cmd("omarchy-launch-shell")
-  hl.exec_cmd("omarchy-provision-first-run")
-  hl.exec_cmd("omarchy-provision-next-boot")
-  hl.exec_cmd("omarchy-powerprofiles-init")
   hl.exec_cmd("omarchy-hyprland-software-rendering")
-  hl.exec_cmd(o.launch("omarchy-hyprland-monitor-watch"))
 
-  -- Defer background daemons that aren't needed for the first frame so
-  -- omarchy-shell brings up the desktop without competing for CPU and I/O.
+  if not file_exists(paths.home .. "/.local/state/omarchy/done/first-run-user") then
+    hl.exec_cmd("omarchy-provision-first-run")
+  end
+
+  -- Defer non-first-frame startup helpers so omarchy-shell brings up the
+  -- desktop without competing for CPU and I/O.
+  hl.exec_cmd("sleep 1.5 && { omarchy-provision-next-boot & omarchy-powerprofiles-init & " .. o.launch("omarchy-hyprland-monitor-watch") .. "; }")
+
   -- Encrypted drives unlock with their keyfile or ask for their password in the shell (omarchy-drive-unlock).
   hl.exec_cmd("sleep 2 && " .. o.launch("omarchy-drive-automount"))
 

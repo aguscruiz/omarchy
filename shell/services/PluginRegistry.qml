@@ -25,6 +25,7 @@ QtObject {
   property int registryRevision: 0
   property bool scanning: false
   property bool rescanQueued: false
+  property bool hasScanned: false
   property bool destroying: false
   property string lastEnableError: ""
 
@@ -676,6 +677,7 @@ QtObject {
     installedPlugins = merged
     registryRevision++
     scanning = false
+    hasScanned = true
     pluginsChanged()
     scanFinished()
   }
@@ -711,7 +713,7 @@ QtObject {
     onExited: {
       if (registry.destroying) return
       localPluginWatcher.running = true
-      registry.rescan()
+      if (!registry.hasScanned) registry.rescan()
     }
   }
 
@@ -731,6 +733,7 @@ QtObject {
   // stops that never run this (a killed or crashed shell).
   Component.onDestruction: {
     destroying = true
+    userWatcherStartupDelay.stop()
     localPluginWatcherRestart.stop()
     localPluginWatcher.running = false
   }
@@ -780,37 +783,64 @@ QtObject {
     // Each manifest is framed by its exact line count so untrusted third-party
     // manifest contents can never inject a synthetic header (such as
     // `===firstparty::...===`) or truncate parsing early.
-    var script = ""
-      + "emit_manifest() { local kind=\"$1\"; local manifest=\"$2\"; local sub; local -a lines=(); "
-      + "  [[ -r $manifest ]] || return 0; "
-      + "  if [[ ${manifest##*/} == \"manifest.json\" ]]; then sub=\"${manifest%/manifest.json}\"; else sub=\"${manifest%/*}\"; fi; "
-      + "  sub=\"${sub%/}\"; "
-      + "  [[ $sub == *$'\\n'* ]] && return 0; "
-      + "  mapfile -t lines < \"$manifest\"; "
-      + "  printf '===%s::%d::%s===\\n' \"$kind\" \"${#lines[@]}\" \"$sub\"; "
-      + "  if (( ${#lines[@]} > 0 )); then printf '%s\\n' \"${lines[@]}\"; fi; "
-      + "  printf '=== EOM ===\\n'; "
-      + "}; "
-      + "scan_firstparty() { local dir=\"$1\"; "
-      + "  [[ -d $dir ]] || return 0; "
-      + "  while IFS= read -r -d '' manifest; do emit_manifest firstparty \"$manifest\"; done < <(find \"$dir\" -mindepth 2 -maxdepth 3 -type f \\( -name manifest.json -o -name '*.manifest.json' \\) -print0 | sort -z); "
-      + "}; "
-      + "scan_thirdparty() { local dir=\"$1\"; "
-      + "  [[ -d $dir ]] || return 0; "
-      + "  for sub in \"$dir\"/*/; do "
-      + "    [[ -f ${sub}manifest.json ]] || continue; "
-      + "    emit_manifest thirdparty \"${sub}manifest.json\"; "
-      + "  done; "
-      + "}; "
-      + "scan_firstparty \"$0\"; "
-      + "scan_thirdparty \"$1\""
-    scanProcess.command = ["bash", "-c", script, registry.firstPartyDir, registry.pluginsDir]
+    var perlScript = ""
+      + "use strict; use warnings; use feature 'current_sub'; "
+      + "my ($fp, $tp) = @ARGV; "
+      + "sub emit { "
+      + "  my ($kind, $manifest) = @_; "
+      + "  return unless -f $manifest && -r $manifest; "
+      + "  my $sub = $manifest; "
+      + "  $sub =~ s{/[^/]+$}{}; "
+      + "  $sub =~ s{/+$}{}; "
+      + "  return if $sub =~ /\\n/; "
+      + "  open(my $fh, '<', $manifest) or return; "
+      + "  my @lines = <$fh>; close($fh); "
+      + "  s/\\r?\\n\\z// for @lines; "
+      + "  print \"===${kind}::\" . scalar(@lines) . \"::${sub}===\\n\"; "
+      + "  print \"$_\\n\" for @lines; "
+      + "  print \"=== EOM ===\\n\"; "
+      + "} "
+      + "if (defined $fp && -d $fp) { "
+      + "  my @found; "
+      + "  my $scan_dir = sub { "
+      + "    my ($d, $depth) = @_; "
+      + "    opendir(my $dh, $d) or return; "
+      + "    my @ents = readdir($dh); closedir($dh); "
+      + "    for my $e (@ents) { "
+      + "      next if $e eq '.' || $e eq '..'; "
+      + "      my $p = \"$d/$e\"; "
+      + "      if (-d $p && ! -l $p) { "
+      + "        if ($depth < 2) { __SUB__->($p, $depth + 1); } "
+      + "      } elsif (-f $p && $depth >= 1 && ($e eq 'manifest.json' || $e =~ /\\.manifest\\.json\\z/)) { "
+      + "        push @found, $p; "
+      + "      } "
+      + "    } "
+      + "  }; "
+      + "  $scan_dir->($fp, 0); "
+      + "  emit('firstparty', $_) for sort @found; "
+      + "} "
+      + "if (defined $tp && -d $tp) { "
+      + "  opendir(my $dh, $tp) or exit 0; "
+      + "  my @subs = sort grep { $_ ne '.' && $_ ne '..' } readdir($dh); "
+      + "  closedir($dh); "
+      + "  for my $s (@subs) { "
+      + "    my $m = \"$tp/$s/manifest.json\"; "
+      + "    emit('thirdparty', $m) if -d \"$tp/$s\" && -f $m; "
+      + "  } "
+      + "}"
+    scanProcess.command = ["perl", "-e", perlScript, registry.firstPartyDir, registry.pluginsDir]
     scanProcess.running = true
   }
 
   function ensureUserDir() {
     initProcess.command = ["mkdir", "-p", registry.pluginsDir]
     initProcess.running = true
+  }
+
+  property Timer userWatcherStartupDelay: Timer {
+    interval: 800
+    repeat: false
+    onTriggered: if (!registry.destroying) registry.ensureUserDir()
   }
 
   function localPluginIdForPath(filePath) {
@@ -831,6 +861,6 @@ QtObject {
 
   Component.onCompleted: {
     if (firstPartyDir) rescan()
-    ensureUserDir()
+    userWatcherStartupDelay.start()
   }
 }

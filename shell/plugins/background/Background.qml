@@ -14,10 +14,15 @@ Item {
   property var shell: null
   property bool suspended: false
   readonly property string home: Quickshell.env("HOME")
+  readonly property string cacheHome: Quickshell.env("XDG_CACHE_HOME") || (home + "/.cache")
+  readonly property string startupCacheDir: cacheHome + "/omarchy/background-startup"
   readonly property string stateHome: home + "/.local/state"
   readonly property string currentBackgroundLink: stateHome + "/omarchy/current/background"
   readonly property string currentThemeBackgrounds: stateHome + "/omarchy/current/theme/backgrounds"
 
+  property string startupBackgroundPath: ""
+  property var startupCachedFiles: ({})
+  property var writtenStartupCache: ({})
   property string currentBackground: ""
   property string displayedBackground: ""
   property string incomingBackground: ""
@@ -264,7 +269,10 @@ Item {
     pruneNativeSizes()
   }
 
-  onReadyChanged: maybeFinishTransition()
+  onReadyChanged: {
+    maybeFinishTransition()
+    if (ready) scheduleStartupCacheSync()
+  }
 
   function prepareBackground(path) {
     path = String(path || "").trim()
@@ -286,7 +294,7 @@ Item {
     sizeProbe.path = sizeQueue[0]
     sizeProbe.command = [
       "bash", "-c",
-      "dims=$(magick identify -ping -format '%w %h' -- \"$1\" 2>/dev/null) || dims=''; sig=$(stat -Lc '%y:%s:%i' -- \"$1\" 2>/dev/null) || sig=''; printf '%s\\n%s\\n' \"$dims\" \"$sig\"",
+      "dims=$(perl -e 'my($f)=@ARGV;open(my $fh,\"<:raw\",$f) or exit 0;my $b=\"\";read($fh,$b,65536);close($fh);exit 0 if length($b)<24;if(substr($b,0,8) eq \"\\x89PNG\\r\\n\\x1a\\n\"){printf \"%d %d\",unpack(\"NN\",substr($b,16,8))}elsif(substr($b,0,4) eq \"RIFF\"&&substr($b,8,4) eq \"WEBP\"){my $c=substr($b,12,4);if($c eq \"VP8X\"&&length($b)>=30){my($w1,$w2,$w3,$h1,$h2,$h3)=unpack(\"CCCCCC\",substr($b,24,6));printf \"%d %d\",($w1|($w2<<8)|($w3<<16))+1,($h1|($h2<<8)|($h3<<16))+1}elsif($c eq \"VP8 \"&&length($b)>=30){my($w,$h)=unpack(\"vv\",substr($b,26,4));printf \"%d %d\",$w&0x3fff,$h&0x3fff}elsif($c eq \"VP8L\"&&length($b)>=25){my $v=unpack(\"V\",substr($b,21,4));printf \"%d %d\",($v&0x3fff)+1,(($v>>14)&0x3fff)+1}}elsif(substr($b,0,2) eq \"\\xff\\xd8\"){my $i=2;my $l=length($b);while($i+4<$l){while($i<$l&&ord(substr($b,$i,1))==0xff){$i++}last if $i>=$l;my $m=ord(substr($b,$i++,1));last if $m==0xd9||$m==0xda;if($m>=0xc0&&$m<=0xcf&&$m!=0xc4&&$m!=0xc8&&$m!=0xcc){last if $i+7>$l;my($h,$w)=unpack(\"nn\",substr($b,$i+3,4));printf \"%d %d\",$w,$h;last}last if $i+2>$l;my $s=unpack(\"n\",substr($b,$i,2));last if $s<2;$i+=$s}}elsif(substr($b,0,2) eq \"BM\"&&length($b)>=26){my($w,$h)=unpack(\"l<l<\",substr($b,18,8));printf \"%d %d\",abs($w),abs($h)}' -- \"$1\" 2>/dev/null) || dims=''; [[ -n $dims ]] || dims=$(magick identify -ping -format '%w %h' -- \"$1\" 2>/dev/null) || dims=''; sig=$(stat -Lc '%Y:%s:%i' -- \"$1\" 2>/dev/null) || sig=''; printf '%s\\n%s\\n' \"$dims\" \"$sig\"",
       "_", sizeProbe.path
     ]
     sizeProbe.running = true
@@ -451,7 +459,114 @@ Item {
     }
   }
 
-  Component.onCompleted: refreshBackground()
+  function dropStartupCache(sizeKey) {
+    if (!startupCachedFiles[sizeKey]) return
+    var next = Object.assign({}, startupCachedFiles)
+    delete next[sizeKey]
+    startupCachedFiles = next
+  }
+
+  function scheduleStartupCacheSync() {
+    if (root.suspended || !root.displayedBackground || root.isVideo(root.displayedBackground) || root.incomingBackground !== "") return
+    if (root.shell && root.shell.bootIntro && root.shell.bootIntro.startupPending) return
+    startupCacheTimer.restart()
+  }
+
+  function syncStartupCache() {
+    if (startupCacheProc.running || root.suspended || !root.displayedBackground || root.isVideo(root.displayedBackground) || root.incomingBackground !== "") return
+    if (root.shell && root.shell.bootIntro && root.shell.bootIntro.startupPending) return
+    var src = root.displayedBackground
+    if (/\.(ppm|bmp)$/i.test(src)) return
+    var sig = root.seenPathSignatures[src]
+    if (!sig) return
+    var prefix = String(sig).replace(/[^0-9_-]/g, "_")
+    if (!prefix) return
+
+    var missing = []
+    var seenKeys = ({})
+    for (var panel of backgrounds.instances) {
+      if (!panel.sized || panel.decodeWidth <= 0 || panel.decodeHeight <= 0) continue
+      var key = panel.decodeWidth + "x" + panel.decodeHeight
+      if (seenKeys[key]) continue
+      seenKeys[key] = true
+      var cacheKey = prefix + "-" + key
+      if (root.writtenStartupCache[cacheKey] || (src === root.startupBackgroundPath && root.startupCachedFiles[key])) continue
+      missing.push(key)
+    }
+    if (missing.length === 0) return
+
+    var nextWritten = Object.assign({}, root.writtenStartupCache)
+    for (var i = 0; i < missing.length; i++) {
+      nextWritten[prefix + "-" + missing[i]] = true
+    }
+    startupCacheProc.targetWritten = nextWritten
+    startupCacheProc.command = [
+      "bash", "-c",
+      "dir=$1; src=$2; prefix=$3; shift 3; mkdir -p \"$dir\" || exit 0; " +
+      "for f in \"$dir\"/*.ppm; do [[ -e $f ]] || continue; base=${f##*/}; [[ $base == \"$prefix\"-* ]] || rm -f \"$f\"; done; " +
+      "for size in \"$@\"; do dst=\"$dir/$prefix-$size.ppm\"; [[ -s $dst ]] && continue; tmp=\"$dst.tmp.$$\"; " +
+      "magick \"$src\" -resize \"${size}^\" -gravity center -extent \"$size\" \"ppm:$tmp\" 2>/dev/null && mv -f \"$tmp\" \"$dst\" || rm -f \"$tmp\"; done",
+      "_", root.startupCacheDir, src, prefix
+    ].concat(missing)
+    startupCacheProc.running = true
+  }
+
+  Timer {
+    id: startupCacheTimer
+    interval: 1500
+    repeat: false
+    onTriggered: root.syncStartupCache()
+  }
+
+  Process {
+    id: startupCacheProc
+    property var targetWritten: ({})
+    onExited: function(exitCode) {
+      if (exitCode === 0) root.writtenStartupCache = targetWritten
+    }
+  }
+
+  Connections {
+    target: root.shell && root.shell.bootIntro ? root.shell.bootIntro : null
+    function onStartupPendingChanged() {
+      if (!root.shell.bootIntro.startupPending) root.scheduleStartupCacheSync()
+    }
+  }
+
+  onDisplayedBackgroundChanged: scheduleStartupCacheSync()
+
+  Component.onCompleted: {
+    var startupPath = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND") || "").trim()
+    if (startupPath) {
+      root.startupBackgroundPath = startupPath
+      var startupDims = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND_DIMS") || "").trim()
+      var startupSig = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND_SIG") || "").trim()
+      var startupCache = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND_CACHE") || "").trim()
+      if (startupCache) {
+        var cachedMap = ({})
+        var entries = startupCache.split(";")
+        for (var ci = 0; ci < entries.length; ci++) {
+          var eq = entries[ci].indexOf("=")
+          if (eq > 0) cachedMap[entries[ci].slice(0, eq)] = entries[ci].slice(eq + 1)
+        }
+        root.startupCachedFiles = cachedMap
+      }
+      if (startupDims && startupSig) {
+        var parts = startupDims.split(/\s+/)
+        var w = parseInt(parts[0], 10)
+        var h = parseInt(parts[1], 10)
+        if (w > 0 && h > 0) {
+          var known = Object.assign({}, root.nativeSizes)
+          known[startupPath] = { width: w, height: h, signature: startupSig }
+          root.nativeSizes = known
+          root.seenPathSignatures[startupPath] = startupSig
+        }
+      }
+      setBackground(startupPath, false)
+    } else {
+      refreshBackground()
+    }
+  }
 
   Variants {
     id: backgrounds
@@ -479,11 +594,12 @@ Item {
         return root.incomingBackground !== "" && incomingFrame.status === Image.Ready
       }
       property int readyFrames: 0
-      readonly property bool backgroundReady: base.ready && readyFrames >= 2
+      readonly property int requiredReadyFrames: root.incomingBackground === "" && root.reloadVersion === 0 ? 1 : 2
+      readonly property bool backgroundReady: base.ready && readyFrames >= requiredReadyFrames
       readonly property bool backgroundFailed: base.failed
 
       FrameAnimation {
-        running: base.ready && panel.readyFrames < 2
+        running: base.ready && panel.readyFrames < panel.requiredReadyFrames
         onTriggered: panel.readyFrames += 1
       }
 
@@ -496,9 +612,11 @@ Item {
       // the window's size and the wallpaper's native size so nothing is ever
       // decoded at native size first, and a wallpaper smaller than the screen
       // is decoded at its own size rather than scaled up to cover the screen.
-      readonly property bool sized: width > 0 && height > 0
-      readonly property int decodeWidth: sized ? Math.ceil(width * screen.devicePixelRatio) : 0
-      readonly property int decodeHeight: sized ? Math.ceil(height * screen.devicePixelRatio) : 0
+      readonly property int targetWidth: width > 0 ? width : (modelData ? modelData.width : 0)
+      readonly property int targetHeight: height > 0 ? height : (modelData ? modelData.height : 0)
+      readonly property bool sized: targetWidth > 0 && targetHeight > 0
+      readonly property int decodeWidth: sized ? Math.ceil(targetWidth * screen.devicePixelRatio) : 0
+      readonly property int decodeHeight: sized ? Math.ceil(targetHeight * screen.devicePixelRatio) : 0
 
       function decodeSize(path) {
         if (!sized || !path) return Qt.size(0, 0)
@@ -521,17 +639,30 @@ Item {
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
 
+      readonly property string cachedStartupPath: {
+        if (!sized || !root.displayedBackground || root.reloadVersion !== 0) return ""
+        if (root.displayedBackground !== root.startupBackgroundPath) return ""
+        return root.startupCachedFiles[decodeWidth + "x" + decodeHeight] || ""
+      }
+
       // OWE owns video backgrounds. This layer draws stills, and stays empty
       // behind a video so OWE's own layer shows through.
       BackgroundMedia {
         id: base
         anchors.fill: parent
-        path: root.displayedBackground
+        path: panel.cachedStartupPath || root.displayedBackground
         version: root.reloadVersion
         cached: true
         constrainDecode: true
-        decodeSize: panel.decodeSize(root.displayedBackground)
-        onFailedChanged: if (failed) root.recoverBackground(path)
+        decodeSize: panel.cachedStartupPath ? Qt.size(panel.decodeWidth, panel.decodeHeight) : panel.decodeSize(root.displayedBackground)
+        onFailedChanged: {
+          if (!failed) return
+          if (panel.cachedStartupPath) {
+            root.dropStartupCache(panel.decodeWidth + "x" + panel.decodeHeight)
+          } else {
+            root.recoverBackground(path)
+          }
+        }
         onReadyChanged: panel.readyFrames = 0
       }
 
