@@ -26,7 +26,9 @@ mkdir -p "$runtime_uwsm"
 } >"$runtime_uwsm/env_session.conf"
 
 # Prepare and import the session environment once before starting the target.
-/usr/share/omarchy/default/splash/prepare-env
+if [[ -x /usr/share/omarchy/default/session/prepare-env ]]; then
+  /usr/share/omarchy/default/session/prepare-env || echo "login-session: prepare-env failed ($?)" >&2
+fi
 
 start_pid=""
 stop_session() {

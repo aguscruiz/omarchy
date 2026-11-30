@@ -72,9 +72,10 @@ ShellRoot {
   property bool localPluginNeedsReload: false
   property bool sessionLocked: false
   property string _sessionLockPublisherId: ""
-  // Defer non-visual background services and panels until the first desktop
-  // frame reveals so the wallpaper and bar reach the screen immediately
-  // without main-thread contention.
+  property bool startupBackgroundConsumed: false
+  // Defer non-critical background services and panels until the first desktop
+  // frame reveals so the wallpaper, bar, auth services, and notifications reach
+  // the screen immediately without main-thread contention.
   property bool deferredServicesReady: false
 
   function flushDeferredStartup() {
@@ -117,10 +118,11 @@ ShellRoot {
   }
 
   function isStartupCriticalService(id, manifest) {
-    if (id === "omarchy.background") return true
+    if (id === "omarchy.background" || id === "omarchy.notifications") return true
+    if (shell.isAuthenticationService(manifest, id)) return true
     var metadata = manifest && Util.isPlainObject(manifest.omarchy) ? manifest.omarchy : null
     var clonedFrom = metadata ? String(metadata.clonedFrom || "") : ""
-    return clonedFrom === "omarchy.background"
+    return clonedFrom === "omarchy.background" || clonedFrom === "omarchy.notifications"
   }
 
   Timer {
@@ -241,11 +243,10 @@ ShellRoot {
       var bgUrl = Util.fileUrl(shell.firstPartyPluginsDir + "/background/Background.qml")
       var bgComp = Qt.createComponent(bgUrl, Component.PreferSynchronous)
       if (bgComp.status === Component.Ready) {
-        var bgInst = bgComp.createObject(serviceHost)
+        var bgInst = bgComp.createObject(serviceHost, { shell: shell })
         bgComp.destroy()
         if (bgInst) {
           if ("omarchyPath" in bgInst) bgInst.omarchyPath = shell.omarchyPath
-          if ("shell" in bgInst) bgInst.shell = shell
           var bnext = ({})
           for (var bk in _services) bnext[bk] = _services[bk]
           bnext["omarchy.background"] = bgInst

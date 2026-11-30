@@ -80,7 +80,7 @@ run_latehook() {
 Description=Take down the boot splash
 # sysinit.target conflicts with emergency mode; do not pull it in here.
 DefaultDependencies=no
-After=omarchy-splash-hold.service
+After=systemd-user-sessions.service
 Before=display-manager.service getty@tty1.service emergency.service rescue.service omarchy-provision-owner.service
 
 [Service]

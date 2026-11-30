@@ -84,7 +84,7 @@ Item {
   property int startupReadyFrames: 0
   property bool startupCoverSeen: false
   property int startupCoverTries: 0
-  readonly property int startupCoverMaxTries: 130
+  readonly property int startupCoverMaxTries: 50
 
   FrameAnimation {
     running: root.startupPending && root.desktopReady && root.startupReadyFrames < 2
@@ -119,7 +119,7 @@ Item {
   // try that finds nothing logs a socket warning. The tick after the last try
   // gives it time to answer; with no cover by then, a reveal has none to tell.
   Timer {
-    interval: 15
+    interval: 25
     repeat: true
     triggeredOnStart: true
     running: root.startupPending && root.startupCoverExpected && !root.startupCoverSeen && root.startupCoverTries <= root.startupCoverMaxTries

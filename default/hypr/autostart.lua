@@ -21,9 +21,11 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("omarchy-provision-first-run")
   end
 
+  hl.exec_cmd(o.launch("omarchy-hyprland-monitor-watch"))
+
   -- Defer non-first-frame startup helpers so omarchy-shell brings up the
   -- desktop without competing for CPU and I/O.
-  hl.exec_cmd("sleep 1.5 && { omarchy-provision-next-boot & omarchy-powerprofiles-init & " .. o.launch("omarchy-hyprland-monitor-watch") .. "; }")
+  hl.exec_cmd("sleep 1.5 && { omarchy-provision-next-boot & omarchy-powerprofiles-init & }")
 
   -- Encrypted drives unlock with their keyfile or ask for their password in the shell (omarchy-drive-unlock).
   hl.exec_cmd("sleep 2 && " .. o.launch("omarchy-drive-automount"))

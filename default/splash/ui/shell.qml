@@ -150,8 +150,10 @@ ShellRoot {
   }
 
   // Persisted progress for default/splash/stop so it does not have to spawn a
-  // cold `quickshell ipc` client during boot handoff. Written once at startup
-  // ("none") and updated while the progress bar animates.
+  // cold `quickshell ipc` client during boot handoff. Written on phase and
+  // progress changes rather than on a polling timer.
+  property real lastPersistedProgress: -1
+
   FileView {
     id: progressFile
     path: root.run + "/progress"
@@ -159,17 +161,21 @@ ShellRoot {
     printErrors: false
   }
 
-  Timer {
-    id: progressWriter
-    interval: 50
-    repeat: true
-    running: root.phase === "progress"
-    triggeredOnStart: true
-    onTriggered: progressFile.setText(String(root.progress) + "\n")
+  onProgressChanged: {
+    if (phase === "progress" && Math.abs(progress - lastPersistedProgress) >= 0.005) {
+      lastPersistedProgress = progress
+      progressFile.setText(String(progress) + "\n")
+    }
   }
 
   onPhaseChanged: {
-    if (phase !== "progress") progressFile.setText("none\n")
+    if (phase === "progress") {
+      lastPersistedProgress = progress
+      progressFile.setText(String(progress) + "\n")
+    } else {
+      lastPersistedProgress = -1
+      progressFile.setText("none\n")
+    }
   }
 
   // Tells the session not to start the splash again (see session).

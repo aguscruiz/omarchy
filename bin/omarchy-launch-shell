@@ -24,89 +24,30 @@
 # and THP-backed 4 MiB extents hold ~110 MiB of fragmented/idle heap on a
 # 16 GiB laptop. Constraining arenas, decay, and THP keeps idle RSS tight;
 # Util.execDetached/execArgv scrub MALLOC_CONF so launched apps don't inherit it.
+has_boot_intro() {
+  local background=$1 stem ext
+  [[ -f $HOME/.local/state/omarchy/toggles/background-intros-off ]] && return 1
+  case ${background,,} in
+    *.jpg | *.jpeg | *.png | *.bmp | *.webp) ;;
+    *) return 1 ;;
+  esac
+  stem=${background##*/}
+  stem=${stem%.*}
+  for ext in mp4 m4v mov webm mkv avi; do
+    [[ -f ${background%/*}/intros/$stem.$ext ]] && return 0
+  done
+  return 1
+}
+
 run_shell() {
-  local startup_background="" startup_dims="" startup_sig="" startup_cache="" startup_no_intro=""
-  local bg_link="$HOME/.local/state/omarchy/current/background"
-  local bg_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/background-startup"
-  local intro_toggle="$HOME/.local/state/omarchy/toggles/background-intros-off"
-  if [[ -e $bg_link ]]; then
-    IFS=$'\t' read -r startup_background startup_sig startup_dims startup_cache startup_no_intro < <(perl -MCwd=abs_path -e '
-      my ($link, $cache_dir, $intro_toggle) = @ARGV;
-      my $f = abs_path($link);
-      exit 0 unless defined $f && -f $f;
-      my @st = stat($f);
-      my $sig = @st ? "$st[9]:$st[7]:$st[1]" : "";
-      my $dims = "";
-      if (open(my $fh, "<:raw", $f)) {
-        my $buf = ""; read($fh, $buf, 65536); close($fh);
-        if (length($buf) >= 24) {
-          if (substr($buf, 0, 8) eq "\x89PNG\r\n\x1a\n") {
-            $dims = sprintf "%d %d", unpack("NN", substr($buf, 16, 8));
-          } elsif (substr($buf, 0, 4) eq "RIFF" && substr($buf, 8, 4) eq "WEBP") {
-            my $c = substr($buf, 12, 4);
-            if ($c eq "VP8X" && length($buf) >= 30) {
-              my ($w1,$w2,$w3,$h1,$h2,$h3) = unpack("CCCCCC", substr($buf, 24, 6));
-              $dims = sprintf "%d %d", ($w1|($w2<<8)|($w3<<16))+1, ($h1|($h2<<8)|($h3<<16))+1;
-            } elsif ($c eq "VP8 " && length($buf) >= 30) {
-              my ($w,$h) = unpack("vv", substr($buf, 26, 4));
-              $dims = sprintf "%d %d", $w & 0x3fff, $h & 0x3fff;
-            } elsif ($c eq "VP8L" && length($buf) >= 25) {
-              my $b = unpack("V", substr($buf, 21, 4));
-              $dims = sprintf "%d %d", ($b & 0x3fff)+1, (($b >> 14) & 0x3fff)+1;
-            }
-          } elsif (substr($buf, 0, 2) eq "\xff\xd8") {
-            my $i = 2; my $len = length($buf);
-            while ($i + 4 < $len) {
-              while ($i < $len && ord(substr($buf,$i,1)) == 0xff) { $i++; }
-              last if $i >= $len;
-              my $m = ord(substr($buf, $i++, 1));
-              last if $m == 0xd9 || $m == 0xda;
-              if ($m >= 0xc0 && $m <= 0xcf && $m != 0xc4 && $m != 0xc8 && $m != 0xcc) {
-                last if $i + 7 > $len;
-                my ($h, $w) = unpack("nn", substr($buf, $i + 3, 4));
-                $dims = sprintf "%d %d", $w, $h;
-                last;
-              }
-              last if $i + 2 > $len;
-              my $seg = unpack("n", substr($buf, $i, 2));
-              last if $seg < 2;
-              $i += $seg;
-            }
-          } elsif (substr($buf, 0, 2) eq "BM" && length($buf) >= 26) {
-            my ($w, $h) = unpack("l<l<", substr($buf, 18, 8));
-            $dims = sprintf "%d %d", abs($w), abs($h);
-          }
-        }
-      }
-      my @cached;
-      if ($sig && defined $cache_dir && opendir(my $dh, $cache_dir)) {
-        (my $prefix = $sig) =~ s/[^0-9_-]/_/g;
-        while (my $e = readdir($dh)) {
-          if ($e =~ /^\Q$prefix\E-(\d+x\d+)\.ppm$/) {
-            my $p = "$cache_dir/$e";
-            push @cached, "$1=$p" if -f $p && -s $p;
-          }
-        }
-        closedir($dh);
-      }
-      my $no_intro = 1;
-      if (!-f $intro_toggle && $f =~ /\.(?:jpe?g|png|bmp|webp)$/i) {
-        my ($dir, $base) = $f =~ m{^(.*)/([^/]+)$};
-        if (defined $dir && defined $base) {
-          (my $stem = $base) =~ s/\.[^.]+$//;
-          for my $ext (qw(mp4 m4v mov webm mkv avi)) {
-            if (-f "$dir/intros/$stem.$ext") { $no_intro = 0; last; }
-          }
-        }
-      }
-      my $cache = join(";", @cached);
-      print "$f\t$sig\t$dims\t$cache\t$no_intro\n";
-    ' -- "$bg_link" "$bg_cache_dir" "$intro_toggle" 2>/dev/null) || true
+  local startup_background startup_sig="" startup_no_intro=1
+  startup_background=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null || true)
+  if [[ -n $startup_background && -f $startup_background ]]; then
+    startup_sig=$(stat -Lc '%y:%s:%i' -- "$startup_background" 2>/dev/null || true)
+    has_boot_intro "$startup_background" && startup_no_intro=0
   fi
   OMARCHY_STARTUP_BACKGROUND="$startup_background" \
-    OMARCHY_STARTUP_BACKGROUND_DIMS="$startup_dims" \
     OMARCHY_STARTUP_BACKGROUND_SIG="$startup_sig" \
-    OMARCHY_STARTUP_BACKGROUND_CACHE="$startup_cache" \
     OMARCHY_STARTUP_NO_INTRO="$startup_no_intro" \
     OMARCHY_STARTUP_COVER="$startup_cover_launched" \
     OMARCHY_CHILD_QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-}" \

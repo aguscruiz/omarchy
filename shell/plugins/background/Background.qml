@@ -21,8 +21,10 @@ Item {
   readonly property string currentThemeBackgrounds: stateHome + "/omarchy/current/theme/backgrounds"
 
   property string startupBackgroundPath: ""
+  property string startupBackgroundSig: ""
   property var startupCachedFiles: ({})
-  property var writtenStartupCache: ({})
+  property string writtenStartupPrefix: ""
+  property var writtenStartupSizes: ({})
   property string currentBackground: ""
   property string displayedBackground: ""
   property string incomingBackground: ""
@@ -88,7 +90,7 @@ Item {
     var meta = nativeSizes[path]
     if (!meta || !meta.signature || meta.signature !== signature) return null
     var panel = panelForScreen(screen)
-    if (!panel || !panel.backgroundReady) return null
+    if (!panel || !panel.backgroundReady || panel.cachedStartupPath) return null
     var size = panel.decodeSize(path)
     if (size.width <= 0 || size.height <= 0) return null
     return {
@@ -294,7 +296,7 @@ Item {
     sizeProbe.path = sizeQueue[0]
     sizeProbe.command = [
       "bash", "-c",
-      "dims=$(perl -e 'my($f)=@ARGV;open(my $fh,\"<:raw\",$f) or exit 0;my $b=\"\";read($fh,$b,65536);close($fh);exit 0 if length($b)<24;if(substr($b,0,8) eq \"\\x89PNG\\r\\n\\x1a\\n\"){printf \"%d %d\",unpack(\"NN\",substr($b,16,8))}elsif(substr($b,0,4) eq \"RIFF\"&&substr($b,8,4) eq \"WEBP\"){my $c=substr($b,12,4);if($c eq \"VP8X\"&&length($b)>=30){my($w1,$w2,$w3,$h1,$h2,$h3)=unpack(\"CCCCCC\",substr($b,24,6));printf \"%d %d\",($w1|($w2<<8)|($w3<<16))+1,($h1|($h2<<8)|($h3<<16))+1}elsif($c eq \"VP8 \"&&length($b)>=30){my($w,$h)=unpack(\"vv\",substr($b,26,4));printf \"%d %d\",$w&0x3fff,$h&0x3fff}elsif($c eq \"VP8L\"&&length($b)>=25){my $v=unpack(\"V\",substr($b,21,4));printf \"%d %d\",($v&0x3fff)+1,(($v>>14)&0x3fff)+1}}elsif(substr($b,0,2) eq \"\\xff\\xd8\"){my $i=2;my $l=length($b);while($i+4<$l){while($i<$l&&ord(substr($b,$i,1))==0xff){$i++}last if $i>=$l;my $m=ord(substr($b,$i++,1));last if $m==0xd9||$m==0xda;if($m>=0xc0&&$m<=0xcf&&$m!=0xc4&&$m!=0xc8&&$m!=0xcc){last if $i+7>$l;my($h,$w)=unpack(\"nn\",substr($b,$i+3,4));printf \"%d %d\",$w,$h;last}last if $i+2>$l;my $s=unpack(\"n\",substr($b,$i,2));last if $s<2;$i+=$s}}elsif(substr($b,0,2) eq \"BM\"&&length($b)>=26){my($w,$h)=unpack(\"l<l<\",substr($b,18,8));printf \"%d %d\",abs($w),abs($h)}' -- \"$1\" 2>/dev/null) || dims=''; [[ -n $dims ]] || dims=$(magick identify -ping -format '%w %h' -- \"$1\" 2>/dev/null) || dims=''; sig=$(stat -Lc '%Y:%s:%i' -- \"$1\" 2>/dev/null) || sig=''; printf '%s\\n%s\\n' \"$dims\" \"$sig\"",
+      "dims=$(magick identify -ping -format '%w %h' -- \"$1\" 2>/dev/null) || dims=''; sig=$(stat -Lc '%y:%s:%i' -- \"$1\" 2>/dev/null) || sig=''; printf '%s\\n%s\\n' \"$dims\" \"$sig\"",
       "_", sizeProbe.path
     ]
     sizeProbe.running = true
@@ -459,11 +461,21 @@ Item {
     }
   }
 
+  FileView {
+    id: startupMetaFile
+    path: root.startupCacheDir + "/meta.json"
+    blockLoading: true
+    watchChanges: false
+    printErrors: false
+  }
+
   function dropStartupCache(sizeKey) {
-    if (!startupCachedFiles[sizeKey]) return
+    var badPath = startupCachedFiles[sizeKey]
+    if (!badPath) return
     var next = Object.assign({}, startupCachedFiles)
     delete next[sizeKey]
     startupCachedFiles = next
+    Quickshell.execDetached(["rm", "-f", "--", badPath, root.startupCacheDir + "/meta.json"])
   }
 
   function scheduleStartupCacheSync() {
@@ -477,37 +489,37 @@ Item {
     if (root.shell && root.shell.bootIntro && root.shell.bootIntro.startupPending) return
     var src = root.displayedBackground
     if (/\.(ppm|bmp)$/i.test(src)) return
-    var sig = root.seenPathSignatures[src]
-    if (!sig) return
-    var prefix = String(sig).replace(/[^0-9_-]/g, "_")
+    var nativeInfo = root.nativeSizes[src]
+    var sig = (nativeInfo && nativeInfo.signature) || root.seenPathSignatures[src]
+    if (!sig || !nativeInfo || !(nativeInfo.width > 0) || !(nativeInfo.height > 0)) return
+    var prefix = String(sig).replace(/[^0-9A-Za-z_-]/g, "_")
     if (!prefix) return
 
+    var allSizes = []
     var missing = []
     var seenKeys = ({})
+    var samePrefix = root.writtenStartupPrefix === prefix
+    var matchesStartup = src === root.startupBackgroundPath && sig === root.startupBackgroundSig && (!root.writtenStartupPrefix || samePrefix)
     for (var panel of backgrounds.instances) {
       if (!panel.sized || panel.decodeWidth <= 0 || panel.decodeHeight <= 0) continue
       var key = panel.decodeWidth + "x" + panel.decodeHeight
       if (seenKeys[key]) continue
       seenKeys[key] = true
-      var cacheKey = prefix + "-" + key
-      if (root.writtenStartupCache[cacheKey] || (src === root.startupBackgroundPath && root.startupCachedFiles[key])) continue
+      allSizes.push(key)
+      if ((samePrefix && root.writtenStartupSizes[key]) || (matchesStartup && root.startupCachedFiles[key])) continue
       missing.push(key)
     }
     if (missing.length === 0) return
 
-    var nextWritten = Object.assign({}, root.writtenStartupCache)
-    for (var i = 0; i < missing.length; i++) {
-      nextWritten[prefix + "-" + missing[i]] = true
-    }
-    startupCacheProc.targetWritten = nextWritten
+    var nextSizes = samePrefix ? Object.assign({}, root.writtenStartupSizes) : ({})
+    for (var i = 0; i < allSizes.length; i++) nextSizes[allSizes[i]] = true
+    startupCacheProc.targetPrefix = prefix
+    startupCacheProc.targetSizes = nextSizes
+    var omarchyPath = Quickshell.env("OMARCHY_PATH")
     startupCacheProc.command = [
-      "bash", "-c",
-      "dir=$1; src=$2; prefix=$3; shift 3; mkdir -p \"$dir\" || exit 0; " +
-      "for f in \"$dir\"/*.ppm; do [[ -e $f ]] || continue; base=${f##*/}; [[ $base == \"$prefix\"-* ]] || rm -f \"$f\"; done; " +
-      "for size in \"$@\"; do dst=\"$dir/$prefix-$size.ppm\"; [[ -s $dst ]] && continue; tmp=\"$dst.tmp.$$\"; " +
-      "magick \"$src\" -resize \"${size}^\" -gravity center -extent \"$size\" \"ppm:$tmp\" 2>/dev/null && mv -f \"$tmp\" \"$dst\" || rm -f \"$tmp\"; done",
-      "_", root.startupCacheDir, src, prefix
-    ].concat(missing)
+      omarchyPath + "/shell/plugins/background/sync-startup-cache",
+      root.startupCacheDir, src, sig, String(nativeInfo.width), String(nativeInfo.height)
+    ].concat(allSizes)
     startupCacheProc.running = true
   }
 
@@ -520,9 +532,14 @@ Item {
 
   Process {
     id: startupCacheProc
-    property var targetWritten: ({})
+    property string targetPrefix: ""
+    property var targetSizes: ({})
     onExited: function(exitCode) {
-      if (exitCode === 0) root.writtenStartupCache = targetWritten
+      if (exitCode === 0) {
+        if (root.writtenStartupPrefix !== targetPrefix) root.startupCachedFiles = ({})
+        root.writtenStartupPrefix = targetPrefix
+        root.writtenStartupSizes = targetSizes
+      }
     }
   }
 
@@ -537,30 +554,30 @@ Item {
 
   Component.onCompleted: {
     var startupPath = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND") || "").trim()
-    if (startupPath) {
+    var canUseStartup = startupPath && (!root.shell || !root.shell.startupBackgroundConsumed)
+    if (canUseStartup) {
+      if (root.shell) root.shell.startupBackgroundConsumed = true
       root.startupBackgroundPath = startupPath
-      var startupDims = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND_DIMS") || "").trim()
       var startupSig = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND_SIG") || "").trim()
-      var startupCache = String(Quickshell.env("OMARCHY_STARTUP_BACKGROUND_CACHE") || "").trim()
-      if (startupCache) {
-        var cachedMap = ({})
-        var entries = startupCache.split(";")
-        for (var ci = 0; ci < entries.length; ci++) {
-          var eq = entries[ci].indexOf("=")
-          if (eq > 0) cachedMap[entries[ci].slice(0, eq)] = entries[ci].slice(eq + 1)
-        }
-        root.startupCachedFiles = cachedMap
-      }
-      if (startupDims && startupSig) {
-        var parts = startupDims.split(/\s+/)
-        var w = parseInt(parts[0], 10)
-        var h = parseInt(parts[1], 10)
-        if (w > 0 && h > 0) {
-          var known = Object.assign({}, root.nativeSizes)
-          known[startupPath] = { width: w, height: h, signature: startupSig }
-          root.nativeSizes = known
-          root.seenPathSignatures[startupPath] = startupSig
-        }
+      root.startupBackgroundSig = startupSig
+      var rawMeta = String(startupMetaFile.text() || "").trim()
+      if (rawMeta && startupSig) {
+        try {
+          var meta = JSON.parse(rawMeta)
+          if (meta && meta.path === startupPath && meta.signature === startupSig && meta.width > 0 && meta.height > 0) {
+            var known = Object.assign({}, root.nativeSizes)
+            known[startupPath] = { width: meta.width, height: meta.height, signature: startupSig }
+            root.nativeSizes = known
+            root.seenPathSignatures[startupPath] = startupSig
+            if (meta.cached && typeof meta.cached === "object") {
+              root.startupCachedFiles = meta.cached
+              root.writtenStartupPrefix = String(startupSig).replace(/[^0-9A-Za-z_-]/g, "_")
+              var seeded = ({})
+              for (var k in meta.cached) seeded[k] = true
+              root.writtenStartupSizes = seeded
+            }
+          }
+        } catch (e) {}
       }
       setBackground(startupPath, false)
     } else {
@@ -594,12 +611,11 @@ Item {
         return root.incomingBackground !== "" && incomingFrame.status === Image.Ready
       }
       property int readyFrames: 0
-      readonly property int requiredReadyFrames: root.incomingBackground === "" && root.reloadVersion === 0 ? 1 : 2
-      readonly property bool backgroundReady: base.ready && readyFrames >= requiredReadyFrames
+      readonly property bool backgroundReady: base.ready && readyFrames >= 2
       readonly property bool backgroundFailed: base.failed
 
       FrameAnimation {
-        running: base.ready && panel.readyFrames < panel.requiredReadyFrames
+        running: base.ready && panel.readyFrames < 2
         onTriggered: panel.readyFrames += 1
       }
 

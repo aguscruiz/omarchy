@@ -83,7 +83,7 @@ prepare_theme_intro() {
 animations_off() {
   local out
   out=$(hyprctl -j getoption animations:enabled 2>/dev/null) || return 1
-  [[ $out == *'"int":0'* || $out == *'"int": 0'* ]]
+  [[ $out == *'"bool": false'* || $out == *'"bool":false'* || $out == *'"int": 0'* || $out == *'"int":0'* ]]
 }
 
 

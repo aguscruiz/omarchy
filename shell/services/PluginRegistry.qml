@@ -766,6 +766,8 @@ QtObject {
     onTriggered: localPluginWatcher.running = true
   }
 
+  readonly property string scanScript: Quickshell.env("OMARCHY_PATH") + "/shell/services/scan-plugins"
+
   function rescan() {
     if (scanning) {
       registry.rescanQueued = true
@@ -773,62 +775,14 @@ QtObject {
     }
     scanning = true
     registry.rescanQueued = false
-    // $0 = first-party dir, $1 = third-party dir. Some bash versions need the explicit -- separator.
-    // First-party plugins may be grouped one level deeper, e.g. panels/audio
-    // or services/battery.
-    // First-party bar widgets can also carry sibling manifests such as
-    // widgets/Clock.manifest.json so multiple widgets can live in one source
-    // directory without wrapper folders.
-    // Third-party plugins stay at the top level of ~/.config/omarchy/plugins.
-    // Each manifest is framed by its exact line count so untrusted third-party
-    // manifest contents can never inject a synthetic header (such as
-    // `===firstparty::...===`) or truncate parsing early.
-    var perlScript = ""
-      + "use strict; use warnings; use feature 'current_sub'; "
-      + "my ($fp, $tp) = @ARGV; "
-      + "sub emit { "
-      + "  my ($kind, $manifest) = @_; "
-      + "  return unless -f $manifest && -r $manifest; "
-      + "  my $sub = $manifest; "
-      + "  $sub =~ s{/[^/]+$}{}; "
-      + "  $sub =~ s{/+$}{}; "
-      + "  return if $sub =~ /\\n/; "
-      + "  open(my $fh, '<', $manifest) or return; "
-      + "  my @lines = <$fh>; close($fh); "
-      + "  s/\\r?\\n\\z// for @lines; "
-      + "  print \"===${kind}::\" . scalar(@lines) . \"::${sub}===\\n\"; "
-      + "  print \"$_\\n\" for @lines; "
-      + "  print \"=== EOM ===\\n\"; "
-      + "} "
-      + "if (defined $fp && -d $fp) { "
-      + "  my @found; "
-      + "  my $scan_dir = sub { "
-      + "    my ($d, $depth) = @_; "
-      + "    opendir(my $dh, $d) or return; "
-      + "    my @ents = readdir($dh); closedir($dh); "
-      + "    for my $e (@ents) { "
-      + "      next if $e eq '.' || $e eq '..'; "
-      + "      my $p = \"$d/$e\"; "
-      + "      if (-d $p && ! -l $p) { "
-      + "        if ($depth < 2) { __SUB__->($p, $depth + 1); } "
-      + "      } elsif (-f $p && $depth >= 1 && ($e eq 'manifest.json' || $e =~ /\\.manifest\\.json\\z/)) { "
-      + "        push @found, $p; "
-      + "      } "
-      + "    } "
-      + "  }; "
-      + "  $scan_dir->($fp, 0); "
-      + "  emit('firstparty', $_) for sort @found; "
-      + "} "
-      + "if (defined $tp && -d $tp) { "
-      + "  opendir(my $dh, $tp) or exit 0; "
-      + "  my @subs = sort grep { $_ ne '.' && $_ ne '..' } readdir($dh); "
-      + "  closedir($dh); "
-      + "  for my $s (@subs) { "
-      + "    my $m = \"$tp/$s/manifest.json\"; "
-      + "    emit('thirdparty', $m) if -d \"$tp/$s\" && -f $m; "
-      + "  } "
-      + "}"
-    scanProcess.command = ["perl", "-e", perlScript, registry.firstPartyDir, registry.pluginsDir]
+    // First-party plugins may be grouped one level deeper (e.g. panels/audio)
+    // and bar widgets can carry sibling *.manifest.json files; third-party
+    // plugins stay at the top level of ~/.config/omarchy/plugins.
+    scanProcess.command = [
+      registry.scanScript,
+      registry.firstPartyDir,
+      registry.pluginsDir
+    ]
     scanProcess.running = true
   }
 
